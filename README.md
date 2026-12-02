@@ -255,7 +255,8 @@ run. Retuning a weight is a commit.
 Each run writes one `ScoreRunTable` row — this repo's commit and whether the
 tree was dirty, a hash of the weights and of `scoreConfig.json`, the
 methodology version, and the Foundr run whose rows it scored — and freezes
-every rating it computed into a snapshot. The public site serves only a run
+every rating it computed into a snapshot. A snapshot line is one record
+table's points, and lists the attributes whose points it adds up to. The public site serves only a run
 that finished, whose snapshot re-adds to its scores, and that was published.
 
 ---
