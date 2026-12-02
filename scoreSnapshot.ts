@@ -4,21 +4,32 @@ import { clustersOf, runPairs } from "./projectClusters.js";
 
 export type SnapshotDb = Pick<PrismaClient, "$transaction" | "$executeRaw" | "$executeRawUnsafe" | "$queryRaw" | "scoreSnapshotTable" | "scoreRunTable">;
 
-/** One recordTable's by-field points summed, as the public tally groups them. */
-export type BreakdownLine = { recordTable: string; awarded: number; available: number };
+/** One attribute's points on a line; a line's fields add up to it exactly. */
+export type BreakdownField = { fieldName: string; awarded: number; available: number };
 
-// A project's by-field rows grouped by recordTable; an org's over the projects
-// it averaged that carry a score, which is the N its "mean of N" names.
+/** One recordTable's by-field points summed, as the public tally groups them, with the attributes that make it up. */
+export type BreakdownLine = { recordTable: string; awarded: number; available: number; fields: BreakdownField[] };
+
+// Each source yields one row per (key, recordTable, fieldName): the field's
+// points, and the points its recordTable's line stands for, worked out apart
+// from the fields so breakdownOf can check the two add up.
+// A project's by-field rows grouped by recordTable and field; an org's over the
+// projects it averaged that carry a score, which is the N its "mean of N" names.
 const PROJECT_LINES = `
-	SELECT "projectKey" AS key, "recordTable", SUM("pointsAwarded")::int AS awarded, SUM("pointsAvailable")::int AS available
+	SELECT "projectKey" AS key, "recordTable", "fieldName",
+		SUM("pointsAwarded")::int AS awarded, SUM("pointsAvailable")::int AS available,
+		SUM(SUM("pointsAwarded")) OVER (PARTITION BY "projectKey", "recordTable")::int AS "lineAwarded",
+		SUM(SUM("pointsAvailable")) OVER (PARTITION BY "projectKey", "recordTable")::int AS "lineAvailable"
 	FROM "ProjectScoreByFieldTable"
-	GROUP BY 1, 2`;
+	GROUP BY "projectKey", "recordTable", "fieldName"`;
 
 // A folded input row stands for the scored live members of its fold component
 // ($4 keys, $5 their roots) that the org links, as foldClusters averaged them:
 // each table's line is their mean, in whole points shared out by largest
 // remainder so the lines add up to Math.round of the mean total, the points
-// the row stored. An unfolded row is its own project's lines.
+// the row stored. An unfolded row is its own project's lines. Inside a line the
+// same largest-remainder rule shares the line's whole points among its fields,
+// by their summed points, so the fields add up to the line and never move it.
 const ORG_LINES = `
 	WITH comp AS (SELECT * FROM unnest($4::text[], $5::text[]) AS c(key, root)),
 	members AS (
@@ -40,41 +51,67 @@ const ORG_LINES = `
 		WHERE i."scoreProject" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM comp k WHERE k.key = i."projectKey")
 	),
 	sizes AS (SELECT "organizationKey", "projectKey", COUNT(*)::int AS n FROM members GROUP BY 1, 2),
-	sums AS (
-		SELECT m."organizationKey", m."projectKey", b."recordTable", SUM(b."pointsAwarded")::int AS s, SUM(b."pointsAvailable")::int AS v
+	fsums AS (
+		SELECT m."organizationKey", m."projectKey", b."recordTable", b."fieldName", SUM(b."pointsAwarded")::int AS s, SUM(b."pointsAvailable")::int AS v
 		FROM members m
 		JOIN "ProjectScoreByFieldTable" b ON b."projectKey" = m.member
-		GROUP BY 1, 2, 3
+		GROUP BY 1, 2, 3, 4
+	),
+	sums AS (
+		SELECT "organizationKey", "projectKey", "recordTable", SUM(s)::int AS s, SUM(v)::int AS v
+		FROM fsums GROUP BY 1, 2, 3
 	),
 	shares AS (
-		SELECT u."organizationKey", u."recordTable",
-			u.s / z.n AS s_base, u.v / z.n AS v_base,
-			(2 * SUM(u.s) OVER w + z.n) / (2 * z.n) - SUM(u.s / z.n) OVER w AS s_left,
-			(2 * SUM(u.v) OVER w + z.n) / (2 * z.n) - SUM(u.v / z.n) OVER w AS v_left,
-			ROW_NUMBER() OVER (PARTITION BY u."organizationKey", u."projectKey" ORDER BY u.s % z.n DESC, u."recordTable") AS s_order,
-			ROW_NUMBER() OVER (PARTITION BY u."organizationKey", u."projectKey" ORDER BY u.v % z.n DESC, u."recordTable") AS v_order
+		SELECT u."organizationKey", u."projectKey", u."recordTable", z.n,
+			u.s / z.n + (ROW_NUMBER() OVER (PARTITION BY u."organizationKey", u."projectKey" ORDER BY u.s % z.n DESC, u."recordTable")
+				<= (2 * SUM(u.s) OVER w + z.n) / (2 * z.n) - SUM(u.s / z.n) OVER w)::int AS s_share,
+			u.v / z.n + (ROW_NUMBER() OVER (PARTITION BY u."organizationKey", u."projectKey" ORDER BY u.v % z.n DESC, u."recordTable")
+				<= (2 * SUM(u.v) OVER w + z.n) / (2 * z.n) - SUM(u.v / z.n) OVER w)::int AS v_share
 		FROM sums u
 		JOIN sizes z USING ("organizationKey", "projectKey")
 		WINDOW w AS (PARTITION BY u."organizationKey", u."projectKey")
+	),
+	fshares AS (
+		SELECT f."organizationKey", f."projectKey", f."recordTable", f."fieldName", h.s_share, h.v_share,
+			f.s / h.n + (ROW_NUMBER() OVER (PARTITION BY f."organizationKey", f."projectKey", f."recordTable" ORDER BY f.s % h.n DESC, f."fieldName")
+				<= h.s_share - SUM(f.s / h.n) OVER t)::int AS s_field,
+			f.v / h.n + (ROW_NUMBER() OVER (PARTITION BY f."organizationKey", f."projectKey", f."recordTable" ORDER BY f.v % h.n DESC, f."fieldName")
+				<= h.v_share - SUM(f.v / h.n) OVER t)::int AS v_field
+		FROM fsums f
+		JOIN shares h USING ("organizationKey", "projectKey", "recordTable")
+		WINDOW t AS (PARTITION BY f."organizationKey", f."projectKey", f."recordTable")
+	),
+	lines AS (
+		SELECT "organizationKey", "recordTable", SUM(s_share)::int AS awarded, SUM(v_share)::int AS available
+		FROM shares GROUP BY 1, 2
 	)
-	SELECT "organizationKey" AS key, "recordTable",
-		SUM(s_base + (s_order <= s_left)::int)::int AS awarded,
-		SUM(v_base + (v_order <= v_left)::int)::int AS available
-	FROM shares
-	GROUP BY 1, 2`;
+	SELECT x."organizationKey" AS key, x."recordTable", x."fieldName", x.awarded, x.available, l.awarded AS "lineAwarded", l.available AS "lineAvailable"
+	FROM (
+		SELECT "organizationKey", "recordTable", "fieldName", SUM(s_field)::int AS awarded, SUM(v_field)::int AS available
+		FROM fshares GROUP BY 1, 2, 3
+	) x
+	JOIN lines l USING ("organizationKey", "recordTable")`;
 
+// `exact` is false when any line's fields do not add up to the line.
 const breakdownOf = (lines: string) => `
 	SELECT key,
-		jsonb_agg(jsonb_build_object('recordTable', "recordTable", 'awarded', awarded, 'available', available) ORDER BY "recordTable") AS breakdown,
-		SUM(awarded)::int AS awarded
-	FROM (${lines}) l
+		jsonb_agg(jsonb_build_object('recordTable', "recordTable", 'awarded', "lineAwarded", 'available', "lineAvailable", 'fields', fields) ORDER BY "recordTable") AS breakdown,
+		SUM("lineAwarded")::int AS awarded,
+		bool_and(f_awarded = "lineAwarded" AND f_available = "lineAvailable") AS exact
+	FROM (
+		SELECT key, "recordTable", MIN("lineAwarded") AS "lineAwarded", MIN("lineAvailable") AS "lineAvailable",
+			SUM(awarded)::int AS f_awarded, SUM(available)::int AS f_available,
+			jsonb_agg(jsonb_build_object('fieldName', "fieldName", 'awarded', awarded, 'available', available) ORDER BY "fieldName") AS fields
+		FROM (${lines}) l
+		GROUP BY key, "recordTable"
+	) t
 	GROUP BY key`;
 
 /**
  * Freezes what the run left on the entity rows into ScoreSnapshotTable, checks
  * each row's tally, and marks the run completed — one transaction, so a run is
  * either whole in the snapshot or absent from it. A row reconciles when its
- * breakdown sums to its stored points and, for an org, its pre-claim score is
+ * breakdown sums to its stored points, each line's fields add up to it, and, for an org, its pre-claim score is
  * the points-weighted mean of the scored projects it averaged; a folded
  * cluster's lines are its members' mean, as the cluster was scored. Unscored rows
  * reconcile: they show no breakdown. A project's percentile is the CUME_DIST
@@ -97,7 +134,7 @@ export async function snapshotRun(db: SnapshotDb, scoreRunId: string): Promise<s
 				CASE WHEN p."scoreProject" IS NOT NULL THEN RANK() OVER (ORDER BY p."scoreProject" DESC NULLS LAST) END,
 				p."scorePointsScored", p."scorePointsAvailable",
 				b.breakdown,
-				p."scoreProject" IS NULL OR COALESCE(b.awarded, 0) IS NOT DISTINCT FROM p."scorePointsScored"
+				p."scoreProject" IS NULL OR (COALESCE(b.awarded, 0) IS NOT DISTINCT FROM p."scorePointsScored" AND COALESCE(b.exact, true))
 			FROM "ProjectTable" p
 			LEFT JOIN (${breakdownOf(PROJECT_LINES)}) b ON b.key = p."projectKey"
 			WHERE p."deletedAt" IS NULL`,
@@ -114,6 +151,7 @@ export async function snapshotRun(db: SnapshotDb, scoreRunId: string): Promise<s
 				b.breakdown,
 				o."scoreOrgFinal" IS NULL OR (
 					COALESCE(b.awarded, 0) IS NOT DISTINCT FROM o."scorePointsScored"
+					AND COALESCE(b.exact, true)
 					AND (n.mean IS NULL OR ABS(o."scoreOrgPreClaim" - n.mean) < 1e-9)
 				)
 			FROM "OrganizationTable" o

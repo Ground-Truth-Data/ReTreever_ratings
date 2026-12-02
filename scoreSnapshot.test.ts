@@ -7,7 +7,7 @@ import { servedOrgWhere } from "$parent/src/lib/core/servedOrgs";
 import { ALL_GROUP, clearUnserved, MIN_CATEGORY_GROUP, NO_SCORE, rankOrgs } from "./orgScore";
 import { rankOnlyOrgs, scoreAndRankOrgs } from "./score_orgs";
 import { rank_projects, score_projects } from "./score_projects";
-import { snapshotRun } from "./scoreSnapshot";
+import { snapshotRun, type BreakdownLine } from "./scoreSnapshot";
 
 // A full run, as `npm run score -- --full` makes it, against ReTreever's real
 // schema: what it freezes into ScoreSnapshotTable, and when the run may be
@@ -54,6 +54,69 @@ const snapshotOf = async (scoreRunId: string) =>
 	(
 		await t.prisma.scoreSnapshotTable.findMany({ where: { scoreRunId }, orderBy: [{ entityTable: "asc" }, { entityKey: "asc" }] })
 	).map(({ scoreRunId: _, ...row }) => row);
+
+function expectFieldsAddUp(lines: BreakdownLine[]) {
+	expect(lines.length).toBeGreaterThan(0);
+	for (const l of lines) {
+		expect(l.fields.length).toBeGreaterThan(0);
+		expect(l.fields.reduce((s, f) => s + f.awarded, 0)).toBe(l.awarded);
+		expect(l.fields.reduce((s, f) => s + f.available, 0)).toBe(l.available);
+		expect(l.fields.map((f) => f.fieldName)).toEqual(l.fields.map((f) => f.fieldName).sort());
+	}
+}
+
+describe("a snapshot line's fields", () => {
+	it("add up to their line on every project and org, and a table with no record still lists the points it was offered", async () => {
+		await seed();
+		const runId = await fullRun();
+		const rows = (await snapshotOf(runId)).filter((r) => r.breakdown);
+		expect(rows.map((r) => r.entityKey)).toEqual(["o-1", "project:a-1", "project:a-2", "project:a-3"].map((k) => k.replace("project:", "")));
+		for (const r of rows) expectFieldsAddUp(r.breakdown as BreakdownLine[]);
+		expect(rows.every((r) => r.reconciled)).toBe(true);
+
+		const a2 = rows.find((r) => r.entityKey === "a-2")!.breakdown as BreakdownLine[];
+		const planting = a2.find((l) => l.recordTable === "PlantingTable")!;
+		expect(planting.awarded).toBe(0);
+		expect(planting.available).toBeGreaterThan(0);
+		expect(planting.fields.reduce((s, f) => s + f.available, 0)).toBe(planting.available);
+
+		const stored = await t.prisma.projectScoreByFieldTable.findMany({ where: { projectKey: "a-1", recordTable: "PlantingTable" } });
+		const a1 = rows.find((r) => r.entityKey === "a-1")!.breakdown as BreakdownLine[];
+		const fields = a1.find((l) => l.recordTable === "PlantingTable")!.fields;
+		expect(fields.map((f) => f.fieldName)).toEqual([...new Set(stored.map((x) => x.fieldName))].sort());
+	});
+
+	it("an unscored org has no breakdown", async () => {
+		await seed();
+		const rows = await snapshotOf(await fullRun());
+		expect(rows.find((r) => r.entityKey === "o-2")!.breakdown).toBeNull();
+	});
+
+	it("a fold whose mean does not divide evenly shares its whole points among the fields by largest remainder, and the line does not move", async () => {
+		await seed();
+		await t.prisma.projectTable.create({ data: { projectKey: "a-4", projectName: "Fourth", scoreProjectFlag: true } });
+		await t.prisma.stakeholderTable.create({
+			data: { stakeholderKey: "a-4-s", organizationKey: "o-1", projectKey: "a-4", parentKey: "a-4", parentTable: "projectTable", stakeholderCategory: "developer_ish" },
+		});
+		for (const [keyA, keyB] of [["a-1", "a-2"], ["a-2", "a-4"]])
+			await t.prisma.linkCandidateTable.create({ data: { table: "ProjectTable", keyA, keyB, method: "name-place", confidence: 0.9, foundBy: "test", resolution: "sameAs", resolvedAt: new Date() } });
+		const runId = await fullRun();
+		const org = (await snapshotOf(runId)).find((r) => r.entityKey === "o-1")!;
+		const lines = org.breakdown as BreakdownLine[];
+		expectFieldsAddUp(lines);
+		const by = await t.prisma.projectScoreByFieldTable.findMany({ where: { projectKey: { in: ["a-1", "a-2", "a-3", "a-4"] } } });
+		const folded = ["a-1", "a-2", "a-4"];
+		const sum = (tableName: string, k: "pointsAwarded" | "pointsAvailable") => by.filter((b) => folded.includes(b.projectKey) && b.recordTable === tableName).reduce((s, b) => s + b[k], 0);
+		const odd = lines.filter((l) => (sum(l.recordTable, "pointsAwarded") % 3 !== 0 || sum(l.recordTable, "pointsAvailable") % 3 !== 0));
+		expect(odd.length).toBeGreaterThan(0);
+		for (const l of lines) for (const f of l.fields) {
+			const of = by.filter((b) => b.recordTable === l.recordTable && b.fieldName === f.fieldName);
+			const exact = of.filter((b) => folded.includes(b.projectKey)).reduce((s, b) => s + b.pointsAwarded, 0) / 3 + of.filter((b) => b.projectKey === "a-3").reduce((s, b) => s + b.pointsAwarded, 0);
+			expect(Math.abs(f.awarded - exact)).toBeLessThan(1);
+		}
+		expect(org.reconciled).toBe(true);
+	});
+});
 
 describe("a full run's snapshot", () => {
 	it("freezes every live org and project, reconciles each, and completes the run the project scorer opened", async () => {
@@ -163,7 +226,9 @@ describe("a full run's snapshot", () => {
 
 		const unfolded = await row("o-3");
 		expect(unfolded.reconciled).toBe(true);
-		expect(unfolded.breakdown).toEqual([...a3].sort(([x], [y]) => (x < y ? -1 : 1)).map(([recordTable, l]) => ({ recordTable, ...l })));
+		expect((unfolded.breakdown as BreakdownLine[]).map(({ fields: _, ...l }) => l)).toEqual([...a3].sort(([x], [y]) => (x < y ? -1 : 1)).map(([recordTable, l]) => ({ recordTable, ...l })));
+		expectFieldsAddUp(folded.breakdown as BreakdownLine[]);
+		expectFieldsAddUp(unfolded.breakdown as BreakdownLine[]);
 		expect((await t.prisma.scoreRunTable.findUniqueOrThrow({ where: { scoreRunId: runId } })).reconciled).toBe(true);
 	});
 
