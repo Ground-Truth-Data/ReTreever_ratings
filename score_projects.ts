@@ -101,7 +101,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	process.exit(0);
 }
 
-async function scoreAll(full: boolean, batchSize: number): Promise<void> {
+export async function scoreAll(full: boolean, batchSize: number): Promise<void> {
+	// The scorer only takes live projects, so a deleted project's flag would never clear on its own.
+	await scoreDb().projectTable.updateMany({
+		where: { deletedAt: { not: null }, scoreProjectFlag: true },
+		data: { scoreProjectFlag: false },
+	});
+
 	const where = full
 		? { deletedAt: null }
 		: { deletedAt: null, scoreProjectFlag: true };
@@ -154,8 +160,12 @@ async function scoreAll(full: boolean, batchSize: number): Promise<void> {
 		(keys) => score_projects(keys, scoreRunId),
 	);
 	if (failed.length > 0 && full) {
+		await scoreDb().projectTable.updateMany({
+			where: { projectKey: { in: failed } },
+			data: { scoreProjectFlag: true },
+		});
 		console.warn(
-			"   --full doesn't track these via a flag — re-run the same --full command to retry just what's still missing (already-scored rows sort to the back of a fresh snapshot).",
+			`   --full flagged the ${failed.length} failed project${failed.length === 1 ? "" : "s"} — an ordinary rescore retries them.`,
 		);
 	}
 
