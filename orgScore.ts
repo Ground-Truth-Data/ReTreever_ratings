@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "$parent/prisma/generated/prisma-postgres/client.js";
 import { DEMO_NAME_LIKE } from "$parent/src/lib/core/servedOrgs.js";
+import { type ClaimFacts, countedClaim } from "./countedClaim.js";
 import { clustersOf, type FoldPair, foldPairs } from "./projectClusters.js";
 import config from "./scoreConfig.json" with { type: "json" };
 import { MAX_DEPTH, orgSubtree } from "./subtree.js";
@@ -168,8 +169,8 @@ export function weightedMean(projects: Pick<LinkedProject, "scoreProject" | "sco
 	return weight > 0 ? sum / weight : null;
 }
 
-/** A claim as the scorer counts it: current, its source validated. */
-export type CurrentClaim = { claimKey: string; claimQty: number | null };
+/** The claim an org's score counts. */
+export type CurrentClaim = Pick<ClaimFacts, "claimKey" | "claimQty">;
 
 export type Disclosure = {
 	cohort: Cohort;
@@ -179,31 +180,54 @@ export type Disclosure = {
 };
 
 /**
- * Planted over claimed, capped at 1, over the current claims that state a
+ * Planted over claimed, capped at 1, where claimed is the one counted claim's
  * tree count. With none, the org has no reviewed claim: no ratio, and its
  * own cohort. A count of 0 claims no trees, so everything planted is
- * disclosed. `planted` null is an org that owns no plantings: its claims
- * have nothing of its own to be measured against, so no ratio either.
+ * disclosed. `planted` null is an org that owns no plantings: its claim
+ * has nothing of its own to be measured against, so no ratio either.
  */
-export function disclosure(planted: number | null, claims: CurrentClaim[]): Disclosure {
-	const counted = claims.filter((c) => c.claimQty !== null);
-	if (planted === null || counted.length === 0) return { cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] };
-	const sumClaimed = counted.reduce((s, c) => s + Number(c.claimQty), 0);
+export function disclosure(planted: number | null, claim: CurrentClaim | null): Disclosure {
+	if (planted === null || claim === null || claim.claimQty === null) return { cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] };
+	const sumClaimed = Number(claim.claimQty);
 	return {
 		cohort: "reviewed",
 		ratio: sumClaimed > 0 ? Math.min(1, planted / sumClaimed) : 1,
 		sumClaimed,
-		claimKeys: counted.map((c) => c.claimKey).sort(),
+		claimKeys: [claim.claimKey],
 	};
 }
 
 /**
- * The subtree's current claims, as the claims log writes them: live, not
- * named by any later row (an edit or an ending row alike), the latest per
- * org and category by `claimDt` (a claim with none dates from its
- * `createdAt`), and on a live source validated against its latest capture.
- * A current claim whose source is not validated counts for nothing: the org
- * is not handed the claim it replaced.
+ * The claims in play for the subtree, as the claims log writes them: live and
+ * not named by any later row (an edit or an ending row alike), on a live
+ * source validated against its latest capture. An unvalidated current claim
+ * counts for nothing: the org is not handed the claim it replaced.
+ */
+export function claimsOnFile(db: Pick<PrismaClient, "$queryRaw">, orgKeys: string[]): Promise<ClaimFacts[]> {
+	return db.$queryRaw<ClaimFacts[]>`
+		SELECT c."claimKey", c."claimQty", c."claimCategory", c."claimScope"
+		FROM "ClaimTable" c
+		JOIN "SourceTable" s ON s."sourceKey" = c."sourceKey"
+		WHERE c."organizationKey" = ANY(${orgKeys}::text[])
+		  AND c."deletedAt" IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM "ClaimTable" r WHERE r."supersedesClaimKey" = c."claimKey")
+		  AND s."deletedAt" IS NULL
+		  AND s."isValidated" IS TRUE
+		  AND s."validatedManifestSha" IS NOT DISTINCT FROM s."captureManifestSha"
+		  AND s."validatedManifestSha" IS NOT NULL
+		ORDER BY c."claimKey"
+	`;
+}
+
+/** The one claim the subtree's score counts (`countedClaim`); the scorer and the rating page both read it here. */
+export async function claimCounted(db: Pick<PrismaClient, "$queryRaw">, orgKeys: string[]): Promise<ClaimFacts | null> {
+	return countedClaim(await claimsOnFile(db, orgKeys));
+}
+
+/**
+ * The subtree's current claims, one per organisation and category: the latest by `claimDt` (a claim with none
+ * dates from its `createdAt`) on a source validated against its latest capture. Projects score these
+ * claims as records; the score's own claim is `claimCounted`.
  */
 export function currentClaims(db: Pick<PrismaClient, "$queryRaw">, orgKeys: string[]): Promise<CurrentClaim[]> {
 	return db.$queryRaw<CurrentClaim[]>`
@@ -304,7 +328,7 @@ export async function scoreOneOrg(db: OrgScoreDb, organizationKey: string, score
 	// Nothing scored has no claim to weigh either.
 	const scoreSumPlantedQty = projects.reduce((sum, p) => sum + p.planted, 0);
 	const owned = projects.some((p) => p.owns) ? scoreSumPlantedQty : null;
-	const told = scoreOrgPreClaim === null ? null : disclosure(owned, await currentClaims(db, localOrgIds));
+	const told = scoreOrgPreClaim === null ? null : disclosure(owned, await claimCounted(db, localOrgIds));
 	const scoreSumClaimed = told?.sumClaimed ?? null;
 	const scoreSumUndisclosed = scoreSumClaimed === null ? null : scoreSumClaimed - scoreSumPlantedQty;
 	const scoreOrgFinal = scoreOrgPreClaim === null ? null : scoreOrgPreClaim * (told?.ratio ?? 1);

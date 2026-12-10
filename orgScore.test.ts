@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEMO_NAME_LIKE, PUBLIC_ORG_KEY } from "$parent/src/lib/core/servedOrgs";
 import { disclosure, NO_SCORE, orgWhere, PLANTING_OWNER_ROLES, propagateDirtyToParents, rankOrgs, scoreOneOrg, weightedMean } from "./orgScore";
+import { countedClaim } from "./countedClaim";
 
 type Row = Record<string, unknown>;
 type Where = Record<string, unknown>;
@@ -99,30 +100,53 @@ describe("weightedMean", () => {
 describe("disclosure", () => {
 	const claim = (claimKey: string, claimQty: number | null) => ({ claimKey, claimQty });
 
-	it("no current claim: the unreviewed cohort, no ratio, nothing summed", () => {
-		expect(disclosure(500, [])).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
+	it("no counted claim: the unreviewed cohort, no ratio", () => {
+		expect(disclosure(500, null)).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
 	});
 
 	it("a claim with no tree count states nothing to divide by", () => {
-		expect(disclosure(500, [claim("h", null)])).toMatchObject({ cohort: "unreviewed", ratio: null });
+		expect(disclosure(500, claim("h", null))).toMatchObject({ cohort: "unreviewed", ratio: null });
 	});
 
 	it("planted over claimed, capped at 1", () => {
-		expect(disclosure(750, [claim("b", 400), claim("a", 600), claim("h", null)])).toEqual({
-			cohort: "reviewed",
-			ratio: 0.75,
-			sumClaimed: 1000,
-			claimKeys: ["a", "b"],
-		});
-		expect(disclosure(1_000_000, [claim("a", 10_000)]).ratio).toBe(1);
+		expect(disclosure(750, claim("a", 1000))).toEqual({ cohort: "reviewed", ratio: 0.75, sumClaimed: 1000, claimKeys: ["a"] });
+		expect(disclosure(1_000_000, claim("a", 10_000)).ratio).toBe(1);
 	});
 
-	it("an org that owns no plantings has no ratio, its claims counted for nothing", () => {
-		expect(disclosure(null, [claim("a", 600)])).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
+	it("an org that owns no plantings has no ratio, its claim counted for nothing", () => {
+		expect(disclosure(null, claim("a", 600))).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
 	});
 
 	it("a claim of 0 trees hides nothing", () => {
-		expect(disclosure(0, [claim("a", 0)])).toMatchObject({ cohort: "reviewed", ratio: 1, sumClaimed: 0 });
+		expect(disclosure(0, claim("a", 0))).toMatchObject({ cohort: "reviewed", ratio: 1, sumClaimed: 0 });
+	});
+});
+
+describe("countedClaim", () => {
+	const c = (claimKey: string, claimQty: number | null, claimScope: string | null, claimCategory: string | null = "trees") => ({ claimKey, claimQty, claimCategory, claimScope });
+
+	it("counts the whole-organisation total, not yearly figures or a later country figure", () => {
+		const claims = [c("total", 1_000, "total to date"), c("y23", 400, "in 2023"), c("y24", 5_000, "in 2024"), c("kenya", 3_000, "Kenya, total to date"), c("prog", 9_000, "Acción Andina, in 2024-2025")];
+		expect(countedClaim(claims)?.claimKey).toBe("total");
+	});
+
+	it("never adds a restoration claim to a trees claim, nor counts it", () => {
+		expect(countedClaim([c("trees", 1_000, "total to date"), c("land", 50_000, "total to date", "restoration")])).toMatchObject({ claimKey: "trees", claimQty: 1_000 });
+		expect(countedClaim([c("land", 50_000, "total to date", "restoration")])).toBeNull();
+	});
+
+	it("counts none when no claim covers the whole organisation", () => {
+		expect(countedClaim([c("y", 400, "in 2023"), c("k", 3_000, "Kenya, total since 2017")])).toBeNull();
+		expect(countedClaim([])).toBeNull();
+	});
+
+	it("reads a claim added by hand, with no scope or category, as a whole-organisation tree claim", () => {
+		expect(countedClaim([c("hand", 700, null, null), c("total", 600, "total since 2017")])?.claimKey).toBe("hand");
+	});
+
+	it("takes the biggest across the subtree, never their sum, a tie to the lower key", () => {
+		expect(countedClaim([c("parent", 1_000, "total to date"), c("child", 1_300, "total to date")])).toMatchObject({ claimKey: "child", claimQty: 1_300 });
+		expect(countedClaim([c("b", 5, null), c("a", 5, null)])?.claimKey).toBe("a");
 	});
 });
 
@@ -203,7 +227,7 @@ function stubDb(t: { orgs: Row[]; stakeholders: Row[]; projects: Row[]; claims: 
 			if (text.includes('FROM "ClaimTable"'))
 				return t.claims
 					.filter((c) => live(c) && c.validated && ids.includes(c.organizationKey as string))
-					.map(({ claimKey, claimQty }) => ({ claimKey, claimQty }));
+					.map(({ claimKey, claimQty, claimCategory = "trees", claimScope = null }) => ({ claimKey, claimQty, claimCategory, claimScope }));
 			if (text.includes('FROM "ProjectTable"')) {
 				const links = t.stakeholders.filter((s) => live(s) && ids.includes(s.organizationKey as string));
 				const keys = new Set(links.map((s) => s.projectKey));
@@ -300,11 +324,11 @@ describe("scoreOneOrg", () => {
 					scoreOrgPreClaim: 0.375, // (0.75×40 + 0.25×120) / 160
 					scorePointsAvailable: 160,
 					scorePointsScored: 60,
-					scoreSumClaimed: 1000, // A 600 + B 400; D's 999 is not in the subtree, B's deleted 5000 and unvalidated 7000 don't count
+					scoreSumClaimed: 600, // the biggest of A 600 and B 400, not their sum; D's 999 is not in the subtree, B's deleted 5000 and unvalidated 7000 don't count
 					scoreSumPlantedQty: 750, // X 500 + Y 250
-					scoreSumUndisclosed: 250,
-					scoreOrgFinal: 0.28125, // 0.375 × 750/1000
-					scoreRatioDisclosure: 0.75,
+					scoreSumUndisclosed: -150,
+					scoreOrgFinal: 0.375, // planted 750 over claimed 600, capped at 1
+					scoreRatioDisclosure: 1,
 					scoreCohort: "reviewed",
 					primaryStakeholderCategory: "developer_ish", // A's two rows outvote B's one
 					scoreLastUpdatedAt: expect.any(Date),
@@ -328,7 +352,7 @@ describe("scoreOneOrg", () => {
 		]);
 		expect(claimInputs).toEqual({
 			deleted: [{ scoreRunId: "run-1", organizationKey: "P" }],
-			created: [[{ scoreRunId: "run-1", organizationKey: "P", claimKey: "a1" }, { scoreRunId: "run-1", organizationKey: "P", claimKey: "b1" }]],
+			created: [[{ scoreRunId: "run-1", organizationKey: "P", claimKey: "a1" }]],
 		});
 		// Written first: a failure before the org's update leaves it flagged to retry, never inputs it did not average.
 		expect(order).toEqual(["claims", "claims", "inputs", "inputs", "org"]);
@@ -393,6 +417,24 @@ describe("scoreOneOrg", () => {
 		expect(updates[0].data).toMatchObject({ scoreRatioDisclosure: 1, scoreOrgFinal: 0.375, scoreSumUndisclosed: -740 });
 	});
 
+	it("counts the whole-organisation total, not a yearly or place figure dated later, and none when only those exist", async () => {
+		const f = fixture();
+		f.claims = [
+			{ claimKey: "total", organizationKey: "A", claimQty: 600, claimScope: "total to date", validated: true, deletedAt: null },
+			{ claimKey: "year", organizationKey: "A", claimQty: 5000, claimScope: "in 2025", validated: true, deletedAt: null },
+			{ claimKey: "place", organizationKey: "B", claimQty: 9000, claimScope: "Kenya, total to date", validated: true, deletedAt: null },
+		];
+		const first = stubDb(f);
+		await scoreOneOrg(first.db, "P", "run-1");
+		expect(first.updates[0].data).toMatchObject({ scoreSumClaimed: 600, scoreCohort: "reviewed" });
+		expect(first.claimInputs.created).toEqual([[{ scoreRunId: "run-1", organizationKey: "P", claimKey: "total" }]]);
+
+		f.claims = f.claims.slice(1);
+		const second = stubDb(f);
+		await scoreOneOrg(second.db, "P", "run-1");
+		expect(second.updates[0].data).toMatchObject({ scoreSumClaimed: null, scoreRatioDisclosure: null, scoreCohort: "unreviewed" });
+	});
+
 	it("counts a project's plantings only where the subtree holds an owning role: a sponsor's project stays in the mean", async () => {
 		const f = fixture();
 		for (const s of f.stakeholders) if (s.organizationKey === "B") s.stakeholderCategory = "sponsor_ish";
@@ -402,9 +444,9 @@ describe("scoreOneOrg", () => {
 		expect(updates[0].data).toMatchObject({
 			scoreOrgPreClaim: 0.375,
 			scoreSumPlantedQty: 500,
-			scoreSumClaimed: 1000,
-			scoreRatioDisclosure: 0.5,
-			scoreOrgFinal: 0.1875,
+			scoreSumClaimed: 600,
+			scoreRatioDisclosure: 500 / 600,
+			scoreOrgFinal: 0.375 * (500 / 600),
 			scoreCohort: "reviewed",
 		});
 	});

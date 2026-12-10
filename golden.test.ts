@@ -43,9 +43,10 @@ const GOLDEN: Record<GoldenOrg, GoldenOutcome> = {
 	// Its only claim is unvalidated, so not current: no ratio, no claim point, never full disclosure among the reviewed.
 	// 450/1260: the same records as noClaim, and a description at the cap.
 	unvalidated: { final: 0.357143, ratio: null, cohort: "unreviewed", percentile: 1, rank: 1, claimKeys: [] },
-	// 430/1300 (no crop: 0 of its 140; two current claims, each quantity and date) × 500/(1000 + 250): the
-	// restatement and the latest seedlings claim.
-	restated: { final: 0.132308, ratio: 0.4, cohort: "reviewed", percentile: 0.333333, rank: 5, claimKeys: ["restated-2", "restated-5"] },
+	// 430/1300 (no crop: 0 of its 140; two current claims, each quantity and date) × 500/1000: the
+	// restatement alone. The seedlings claim is filed under another category than trees and counts for nothing
+	// (it once added 250 to the claimed sum: ratio 0.4, final 0.132308).
+	restated: { final: 0.165385, ratio: 0.5, cohort: "reviewed", percentile: 0.333333, rank: 5, claimKeys: ["restated-2"] },
 	// No project: null, unranked, no cohort.
 	nothing: { final: null, ratio: null, cohort: null, percentile: null, rank: null, claimKeys: [] },
 	// Funds the co-funded project and claims 6000 of its trees, owns none of

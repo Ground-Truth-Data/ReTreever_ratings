@@ -46,7 +46,7 @@ const CLAIMS: Partial<Record<GoldenOrg, Claim[]>> = {
 		{ key: "restated-2", qty: 1000, validated: true, claimDt: "2026-01-01", supersedes: "restated-1" },
 		// Its own capture moved on since validation: stale, so it counts for nothing.
 		{ key: "restated-3", qty: 400, validated: true, stale: true, claimDt: "2026-01-01", category: "saplings" },
-		// No claimDt, an older createdAt: the dated claim in its category is the later one.
+		// Filed under another category than trees: never counted, however recent.
 		{ key: "restated-4", qty: 50, validated: true, category: "seedlings" },
 		{ key: "restated-5", qty: 250, validated: true, claimDt: "2026-02-01", category: "seedlings" },
 		// Ended: an ending row names it, so the category has no current claim.

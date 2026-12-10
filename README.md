@@ -33,8 +33,8 @@ organization instead, and their page says so ("34th of 86 organizations").
 **There is one ranking.** Every organization is labelled by its claims, and
 the label never splits the ranking:
 
-- **Reviewed claims.** An organization with at least one current claim of a
-  tree count, on a source validated against its latest capture. Its score is
+- **Reviewed claims.** An organization with a current tree claim for the
+  organization as a whole, on a source validated against its latest capture. Its score is
   its weighted mean times its disclosure ratio (below).
 - **Claims not yet reviewed.** An organization with no such claim. Its score
   is its weighted mean alone: there is no ratio to apply.
@@ -84,8 +84,8 @@ A test holds this table equal to `OFFERED` and the weights.
 
 - **Organizations and claims are scored with the project.** Each organization
   a live stakeholder names is scored once, however many of the project's
-  stakeholders name it. Each of those organizations' current claims is scored
-  once: the same claims the disclosure ratio reads (below), on what the claim
+  stakeholders name it. Each of those organizations' current claims (the latest
+  per category, on a validated source) is scored once, on what the claim
   states (its quantity, hectares, sites and date).
 - **A species** is scored once per species the project's crops are linked to.
 - **Only what a platform or the organization disclosed is offered.** A column
@@ -172,12 +172,18 @@ run, so no number survives that the site no longer stands behind.
 2. **The weighted mean.** The mean of those projects' scores, each weighted by
    its points offered, so a project with many records outweighs one with few.
 3. **The disclosure ratio**, for the reviewed cohort only: trees documented in
-   plantings over trees claimed, **capped at 1**. Per organization and claim
-   category only the current claim is read: the latest one no later claim
-   replaces or ends. It counts only when its source is validated against the
-   source's latest capture; if not, it counts for nothing, and the older claim
-   it replaced does not count in its place. A claim of 0 trees claims nothing,
-   so the ratio is 1.
+   plantings over trees claimed, **capped at 1**. One claim is counted: the
+   biggest tree count among the current claims, anywhere in the organization's
+   subtree, that speak for the organization as a whole. A claim is current
+   when no later claim replaces or ends it, and counts only when its source is
+   validated against the source's latest capture; an unvalidated claim counts
+   for nothing, and the claim it replaced does not count in its place. A claim
+   speaks for the whole organization when it names no scope, or its scope is
+   exactly a running total ("total to date", "total since 2017"). A claim
+   naming a place, programme or partnership, or a single year or span, stays
+   on file and is never counted. Nothing is added together: not claims, not
+   organizations of the subtree. A claim of 0 trees claims nothing, so the
+   ratio is 1.
 4. **The score** is the weighted mean times the ratio. An organization in the
    "claims not yet reviewed" cohort has no ratio, so its score is the weighted
    mean alone.
@@ -218,9 +224,9 @@ The cuts live in one place, `ReTreever_who_what/lib/rating/ratingState.ts`
 
 ## What is not built
 
-- **Claims in hectares or sites.** Only claims that state a tree count are
-  compared. A claim in hectares or sites is not converted to trees and is not
-  counted.
+- **Claims in hectares or sites.** Only claims that state a tree count, filed
+  as trees or with no category, are compared. A claim in hectares or sites is
+  not converted to trees and is not counted, nor is it added to a tree claim.
 - **Claim review.** "Reviewed" means only that a claim is current and its
   source is validated. No one has judged whether the claim is reforestation,
   conservation or something else, and no state of such a review is read.
