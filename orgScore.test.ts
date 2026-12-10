@@ -297,7 +297,7 @@ const fixture = () => ({
 		{ claimKey: "b2", organizationKey: "B", claimQty: 5000, validated: true, deletedAt: gone },
 		{ claimKey: "b3", organizationKey: "B", claimQty: 7000, validated: false, deletedAt: null },
 		{ claimKey: "d1", organizationKey: "D", claimQty: 999, validated: true, deletedAt: null },
-	],
+	] as Row[],
 	plantings: [
 		{ projectKey: "X", plantedQty: 500, deletedAt: null },
 		{ projectKey: "Y", plantedQty: 250, deletedAt: null },
