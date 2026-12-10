@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pgliteDb, type TestDb } from "$parent/tests/pglite/pgliteDb";
 import { scoreOneOrg } from "./orgScore";
-import { BONUSABLE, fieldPoints, OFFERED, RECORD_KEY, scoreOneProject, WORD_CAPS } from "./projectScore";
+import { BONUSABLE, fieldPoints, type FieldScore, insertScoreRows, OFFERED, RECORD_KEY, scoreOneProject, WORD_CAPS } from "./projectScore";
 import { withRetry } from "./scoreRun";
 
 // The scorers' writes against Postgres with ReTreever's real schema: what a
@@ -125,6 +125,29 @@ describe("scoreOneProject: each point names its record", () => {
 		const first = await rowsOf("a-1");
 		await scoreOneProject(t.prisma, "a-1", points, "run-1");
 		expect(await rowsOf("a-1")).toEqual(first);
+	});
+
+	it("writes every row of an 18,000-row project as given, one id each, a null record key kept", async () => {
+		await t.prisma.projectTable.create({ data: { projectKey: "big-1", projectName: "Big" } });
+		const scores: FieldScore[] = Array.from({ length: 18_000 }, (_, i) => ({
+			granularProjectScoreId: "",
+			projectKey: "big-1",
+			recordTable: i % 600 === 0 ? "LandTable" : "StakeholderTable",
+			recordKey: i % 600 === 0 ? null : `s-${Math.floor(i / 30)}`,
+			fieldName: `Table.field${i % 30}`,
+			pointsAvailable: 1 + (i % 4),
+			isAwarded: i % 3 === 0,
+			pointsAwarded: i % 3 === 0 ? 1 : 0,
+		}));
+		await insertScoreRows(t.prisma, "big-1", "run-9", scores);
+
+		const rows = await t.prisma.projectScoreByFieldTable.findMany({ where: { projectKey: "big-1" } });
+		expect(rows).toHaveLength(18_000);
+		expect(new Set(rows.map((r) => r.granularProjectScoreId)).size).toBe(18_000);
+		const shape = (r: { recordTable: string; recordKey: string | null; fieldName: string; pointsAvailable: number; isAwarded: boolean; pointsAwarded: number }) =>
+			[r.recordTable, r.recordKey, r.fieldName, r.pointsAvailable, r.isAwarded, r.pointsAwarded].join("|");
+		expect(rows.map(shape).sort()).toEqual(scores.map(shape).sort());
+		expect(rows.every((r) => r.scoreRunId === "run-9")).toBe(true);
 	});
 
 	it("a graded row earns between 0 and what it offers, and the project's totals are its rows' sums", async () => {

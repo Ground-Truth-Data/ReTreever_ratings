@@ -17,6 +17,7 @@ export type ScoreDb = Pick<
 	| "projectScoreByFieldTable"
 	| "$transaction"
 	| "$queryRaw"
+	| "$executeRaw"
 >;
 
 /** Points a field is worth; 0 means it is not scored at all. */
@@ -427,6 +428,49 @@ export async function recordsOf(db: ScoreDb, keys: string[]): Promise<Records> {
 }
 
 /**
+ * Writes a project's by-field rows in one statement of column arrays. A row
+ * names its record and field by index into two short lists, and the ids are
+ * made by Postgres: 18,000 rows cross the wire as about a tenth of what
+ * `createMany` sends, which is what a thin uplink spends its transaction on.
+ */
+export async function insertScoreRows(
+	tx: Pick<ScoreDb, "$executeRaw">,
+	projectKey: string,
+	scoreRunId: string,
+	scores: FieldScore[],
+): Promise<void> {
+	if (scores.length === 0) return;
+	const index = <T>(of: (s: FieldScore) => T, key: (v: T) => string) => {
+		const at = new Map<string, number>();
+		const values: T[] = [];
+		const rows = scores.map((s) => {
+			const v = of(s);
+			const k = key(v);
+			if (!at.has(k)) at.set(k, values.push(v) - 1);
+			return at.get(k) as number;
+		});
+		return { values, rows };
+	};
+	const records = index(
+		(s) => ({ table: s.recordTable, key: s.recordKey }),
+		(r) => JSON.stringify([r.table, r.key]),
+	);
+	const fields = index((s) => s.fieldName, (f) => f);
+	await tx.$executeRaw`
+		INSERT INTO "ProjectScoreByFieldTable"
+			("granularProjectScoreId", "projectKey", "recordTable", "recordKey", "fieldName",
+			 "pointsAvailable", "isAwarded", "pointsAwarded", "scoreRunId")
+		SELECT gen_random_uuid()::text, ${projectKey}, rec."table", rec."key", fld."name",
+			r."available", r."awarded", r."points", ${scoreRunId}
+		FROM unnest(${records.rows}::int[], ${fields.rows}::int[], ${scores.map((s) => s.pointsAvailable)}::int[],
+			${scores.map((s) => s.isAwarded)}::boolean[], ${scores.map((s) => s.pointsAwarded)}::int[])
+			AS r("rec", "fld", "available", "awarded", "points")
+		JOIN unnest(${records.values.map((r) => r.table)}::text[], ${records.values.map((r) => r.key)}::text[])
+			WITH ORDINALITY AS rec("table", "key", "at") ON rec."at" = r."rec" + 1
+		JOIN unnest(${fields.values}::text[]) WITH ORDINALITY AS fld("name", "at") ON fld."at" = r."fld" + 1`;
+}
+
+/**
  * Tier 2 for one project: its own row plus its own records, one by-field row
  * per field per record, each stamped with the run that wrote it. A project
  * is 1:1 with the platform's record, so there is nothing above or below it
@@ -455,9 +499,7 @@ export async function scoreOneProject(
 	await db.$transaction(
 		async (tx) => {
 			await tx.projectScoreByFieldTable.deleteMany({ where: { projectKey } });
-			if (scores.length > 0) {
-				await tx.projectScoreByFieldTable.createMany({ data: scores.map((s) => ({ ...s, scoreRunId })) });
-			}
+			await insertScoreRows(tx, projectKey, scoreRunId, scores);
 			// An org scores the mean of its projects, so every org on this one is
 			// stale now. Skipping rows already flagged keeps a --full run from
 			// rewriting a busy org once per project.

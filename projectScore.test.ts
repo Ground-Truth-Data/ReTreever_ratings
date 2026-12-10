@@ -255,6 +255,11 @@ function stubDb(tables: Record<string, Row[]>) {
 		},
 	});
 	const db = {
+		// The arrays insertScoreRows sends, read back into the rows Postgres would write.
+		$executeRaw: async (_sql: unknown, projectKey: string, scoreRunId: string, recAt: number[], fldAt: number[], available: number[], awarded: boolean[], points: number[], tables: string[], keys: (string | null)[], names: string[]) => {
+			created.push(recAt.map((r, i) => ({ projectKey, recordTable: tables[r], recordKey: keys[r], fieldName: names[fldAt[i]], pointsAvailable: available[i], isAwarded: awarded[i], pointsAwarded: points[i], scoreRunId })));
+			return recAt.length;
+		},
 		projectTable: {
 			...delegate("projectTable"),
 			findUnique: async ({ where }: { where: { projectKey: string } }) => {
@@ -287,10 +292,6 @@ function stubDb(tables: Record<string, Row[]>) {
 			deleteMany: async ({ where }: { where: Where }) => {
 				deleted.push(where);
 				return { count: 0 };
-			},
-			createMany: async ({ data }: { data: typeof created[number] }) => {
-				created.push(data);
-				return { count: data.length };
 			},
 		},
 		// Which claims are current is orgScore's SQL to prove; here it is the rows marked so.
