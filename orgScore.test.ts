@@ -423,7 +423,7 @@ describe("scoreOneOrg", () => {
 			{ claimKey: "total", organizationKey: "A", claimQty: 600, claimScope: "total to date", validated: true, deletedAt: null },
 			{ claimKey: "year", organizationKey: "A", claimQty: 5000, claimScope: "in 2025", validated: true, deletedAt: null },
 			{ claimKey: "place", organizationKey: "B", claimQty: 9000, claimScope: "Kenya, total to date", validated: true, deletedAt: null },
-		];
+		] as typeof f.claims;
 		const first = stubDb(f);
 		await scoreOneOrg(first.db, "P", "run-1");
 		expect(first.updates[0].data).toMatchObject({ scoreSumClaimed: 600, scoreCohort: "reviewed" });
