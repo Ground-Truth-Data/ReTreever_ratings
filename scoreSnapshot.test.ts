@@ -118,6 +118,17 @@ describe("a snapshot line's fields", () => {
 	});
 });
 
+describe("a project's stored percentile is rounded down", () => {
+	it("gives 100 only to the top score, never to the runner-up of a large field", async () => {
+		const scores = [...Array.from({ length: 300 }, (_, i) => 10 + i), 400];
+		for (const [i, s] of scores.entries()) await t.prisma.projectTable.create({ data: { projectKey: `p-${i}`, projectName: `p-${i}`, scoreProject: s } });
+		await rank_projects();
+		const rows = await t.prisma.projectTable.findMany({ select: { scoreProject: true, scoreProjectRank: true }, orderBy: { scoreProject: "desc" } });
+		expect(rows.slice(0, 2).map((r) => r.scoreProjectRank)).toEqual([100, 99]);
+		expect(rows.at(-1)!.scoreProjectRank).toBe(0);
+	});
+});
+
 describe("a full run's snapshot", () => {
 	it("freezes every live org and project, reconciles each, and completes the run the project scorer opened", async () => {
 		await seed();
@@ -132,7 +143,7 @@ describe("a full run's snapshot", () => {
 		const ranks = rows.filter((r) => r.entityTable === "project").sort((a, b) => Number(b.score) - Number(a.score)).map((r) => r.rank);
 		expect(ranks[0]).toBe(1);
 		expect(ranks).toEqual([...ranks].sort((a, b) => (a ?? 0) - (b ?? 0)));
-		// One definition with orgs: the share scoring at or below, so the best is 100 and the worst is never 0.
+		// One definition with orgs: the share scoring at or below, so the best is 100.
 		const pct = (await t.prisma.projectTable.findMany({ where: { scoreProjectRank: { not: null } }, orderBy: { scoreProject: "asc" } })).map((p) => p.scoreProjectRank);
 		expect([pct[0]! > 0, pct.at(-1)]).toEqual([true, 100]);
 		const lines = rows[2].breakdown as { recordTable: string; awarded: number }[];

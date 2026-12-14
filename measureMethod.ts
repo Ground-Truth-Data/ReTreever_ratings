@@ -225,7 +225,7 @@ const cumeDist = (xs: number[]) => {
 	return xs.map((x) => atOrBelow(x) / xs.length);
 };
 /** The project percentile, as `rank_projects` stores it. */
-const percentiles = (xs: number[]) => cumeDist(xs).map((p) => Math.round(p * 100));
+const percentiles = (xs: number[]) => cumeDist(xs).map((p) => Math.floor(p * 100));
 /** Average rank, ties shared: what Spearman's correlation is taken over. */
 const ranks = (xs: number[]) => {
 	const order = xs.map((x, i) => [x, i] as const).sort((a, b) => a[0] - b[0]);
