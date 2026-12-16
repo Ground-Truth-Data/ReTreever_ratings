@@ -7,7 +7,7 @@ import { servedOrgWhere } from "$parent/src/lib/core/servedOrgs";
 import { ALL_GROUP, clearUnserved, MIN_CATEGORY_GROUP, NO_SCORE, rankOrgs } from "./orgScore";
 import { rankOnlyOrgs, scoreAndRankOrgs } from "./score_orgs";
 import { rank_projects, score_projects } from "./score_projects";
-import { snapshotRun, type BreakdownLine } from "./scoreSnapshot";
+import { snapshotRun, SNAPSHOT_CLIENT_TIMEOUT_MS, SNAPSHOT_STATEMENT_TIMEOUT_MS, type BreakdownLine, type SnapshotDb } from "./scoreSnapshot";
 
 // A full run, as `npm run score -- --full` makes it, against ReTreever's real
 // schema: what it freezes into ScoreSnapshotTable, and when the run may be
@@ -241,6 +241,48 @@ describe("a full run's snapshot", () => {
 		expectFieldsAddUp(folded.breakdown as BreakdownLine[]);
 		expectFieldsAddUp(unfolded.breakdown as BreakdownLine[]);
 		expect((await t.prisma.scoreRunTable.findUniqueOrThrow({ where: { scoreRunId: runId } })).reconciled).toBe(true);
+	});
+
+	it("limits its own statements inside its transaction and leaves the session's limit alone", async () => {
+		await seed();
+		await fullRun();
+		const runId = await openScoreRun(t.prisma);
+		const before = (await t.prisma.$queryRawUnsafe<{ v: string }[]>(`SHOW statement_timeout`))[0].v;
+		const sent: string[] = [];
+		const real = t.prisma.$executeRawUnsafe.bind(t.prisma);
+		const spy = vi.spyOn(t.prisma, "$executeRawUnsafe").mockImplementation(((sql: string, ...v: unknown[]) => (sent.push(sql), real(sql, ...v))) as typeof t.prisma.$executeRawUnsafe);
+		const txs = vi.spyOn(t.prisma, "$transaction");
+		await snapshotRun(t.prisma, runId);
+		spy.mockRestore();
+		expect(txs).toHaveBeenCalledTimes(1);
+		txs.mockRestore();
+		expect(sent[0]).toBe(`SET LOCAL statement_timeout = ${SNAPSHOT_STATEMENT_TIMEOUT_MS}`);
+		expect(sent.slice(1).every((q) => q.includes("INSERT INTO"))).toBe(true);
+		expect((await t.prisma.$queryRawUnsafe<{ v: string }[]>(`SHOW statement_timeout`))[0].v).toBe(before);
+	});
+
+	it("keeps the client's query timeout past the snapshot's statement limit", () => {
+		expect(SNAPSHOT_CLIENT_TIMEOUT_MS).toBeGreaterThan(SNAPSHOT_STATEMENT_TIMEOUT_MS);
+	});
+
+	it("a statement timeout ends in a plain message naming the run, the saved scores and the command that finishes it", async () => {
+		await seed();
+		const runId = await fullRun();
+		const timedOut = Object.assign(new Error("Raw query failed. Code: `57014`. Message: `canceling statement due to statement timeout`"), { code: "P2010", meta: { code: "57014" } });
+		const db = {
+			$queryRaw: (...a: Parameters<typeof t.prisma.$queryRaw>) => t.prisma.$queryRaw(...a),
+			scoreRunTable: t.prisma.scoreRunTable,
+			$executeRawUnsafe: async () => 0,
+			$executeRaw: async () => 0,
+			$transaction: async () => {
+				throw timedOut;
+			},
+		} as unknown as SnapshotDb;
+		const message = await snapshotRun(db, runId).then(() => "", (e: Error) => e.message);
+		expect(message).toContain(runId);
+		expect(message).toContain("scores and ranks are saved");
+		expect(message).toContain("gitEr/CLI.sh score orgs --rank-only");
+		await expect(snapshotRun({ ...db, $transaction: async () => { throw new Error("boom"); } } as unknown as SnapshotDb, runId)).rejects.toThrow("boom");
 	});
 
 	it("writes all of a snapshot or none of it", async () => {

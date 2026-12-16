@@ -18,6 +18,7 @@ import { PrismaClient } from "$parent/prisma/generated/prisma-postgres/client.js
 import { foldPairs, pairsHash } from "./projectClusters.js";
 import { logicDriftLines, scoreLogicDrift } from "./scoreLogic.js";
 import { matrixHash, METHODOLOGY_VERSION, seedScoreMatrix } from "./scoreMatrix.js";
+import { SNAPSHOT_CLIENT_TIMEOUT_MS } from "./scoreSnapshot.js";
 
 const RATINGS_DIR = dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = join(RATINGS_DIR, "scoreConfig.json");
@@ -46,11 +47,11 @@ export function scoreDb(): PrismaClient {
 		max: scoreConfig.pool.maxConnections,
 		ssl: { rejectUnauthorized: false },
 		// A socket the pooler drops without a reset looks open forever: on 16 Nov a wave's project rescore
-		// waited on one for over an hour, holding the wave. Keepalive finds it; the timeout bounds a statement.
+		// waited on one for over an hour, holding the wave. Keepalive finds it; the timeout bounds a statement, and is the snapshot's, the longest one.
 		keepAlive: true,
 		keepAliveInitialDelayMillis: 30_000,
 		connectionTimeoutMillis: 30_000,
-		query_timeout: 300_000,
+		query_timeout: SNAPSHOT_CLIENT_TIMEOUT_MS,
 	});
 	client = new PrismaClient({ adapter: new PrismaPg(ownPool) });
 	return client;

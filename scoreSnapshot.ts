@@ -4,6 +4,19 @@ import { clustersOf, runPairs } from "./projectClusters.js";
 
 export type SnapshotDb = Pick<PrismaClient, "$transaction" | "$executeRaw" | "$executeRawUnsafe" | "$queryRaw" | "scoreSnapshotTable" | "scoreRunTable">;
 
+/**
+ * How long one statement of the snapshot may run. Dev cancels any statement at 2 minutes for the scorer's role; on
+ * 16 Dec 2026, at 22,382 projects, the org insert took 125-130 s (the project insert 29-33 s) and the run died
+ * there. The org insert grows with projects x fields and already spills its aggregates to disk, so 30 minutes
+ * leaves room for 150,000 projects (about 14 minutes at the rate measured, if it grows in step).
+ */
+export const SNAPSHOT_STATEMENT_TIMEOUT_MS = 30 * 60_000;
+
+/** The client's own per-query limit, which must outlast the database's or it cuts the snapshot off first. */
+export const SNAPSHOT_CLIENT_TIMEOUT_MS = SNAPSHOT_STATEMENT_TIMEOUT_MS + 60_000;
+
+const ranOutOfTime = (e: unknown) => /57014|statement timeout|query read timeout/i.test(`${(e as Error)?.message ?? ""} ${JSON.stringify((e as { meta?: unknown })?.meta ?? "")}`);
+
 /** One attribute's points on a line; a line's fields add up to it exactly. */
 export type BreakdownField = { fieldName: string; awarded: number; available: number };
 
@@ -127,6 +140,7 @@ export async function snapshotRun(db: SnapshotDb, scoreRunId: string): Promise<s
 	const compKeys = components.flat();
 	const compRoots = components.flatMap((c) => c.map(() => c[0]));
 	await db.$transaction([
+		db.$executeRawUnsafe(`SET LOCAL statement_timeout = ${SNAPSHOT_STATEMENT_TIMEOUT_MS}`),
 		db.$executeRawUnsafe(
 			`INSERT INTO "ScoreSnapshotTable"
 				("scoreRunId", "entityTable", "entityKey", "score", "percentile", "rank", "pointsScored", "pointsAvailable", "breakdown", "reconciled")
@@ -181,9 +195,14 @@ export async function snapshotRun(db: SnapshotDb, scoreRunId: string): Promise<s
 				)
 			WHERE "scoreRunId" = ${scoreRunId}`,
 		],
-		// Freezing every project and org takes ~30 s on dev, far past Prisma's 5 s default.
-		{ timeout: 600_000, maxWait: 60_000 },
-	);
+		// Prisma's 5 s default sits far below a statement's limit; the transaction may spend both inserts' worth.
+		{ timeout: 2 * SNAPSHOT_STATEMENT_TIMEOUT_MS + 60_000, maxWait: 60_000 },
+	).catch((e: unknown) => {
+		if (!ranOutOfTime(e)) throw e;
+		throw new Error(
+			`Run ${scoreRunId}: the snapshot ran out of time (limit ${SNAPSHOT_STATEMENT_TIMEOUT_MS / 60_000} min) and wrote nothing. Its scores and ranks are saved. Finish it with: gitEr/CLI.sh score orgs --rank-only`,
+		);
+	});
 	const drifted = await db.scoreSnapshotTable.findMany({
 		where: { scoreRunId, reconciled: false },
 		select: { entityTable: true, entityKey: true },
