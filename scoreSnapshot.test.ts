@@ -243,6 +243,28 @@ describe("a full run's snapshot", () => {
 		expect((await t.prisma.scoreRunTable.findUniqueOrThrow({ where: { scoreRunId: runId } })).reconciled).toBe(true);
 	});
 
+	it("a fold cut down to one surviving member reads that member's lines, not the input row's own project's", async () => {
+		await seed();
+		await t.prisma.linkCandidateTable.create({
+			data: { table: "ProjectTable", keyA: "a-1", keyB: "a-2", method: "name-place", confidence: 0.9, foundBy: "test", resolution: "sameAs", resolvedAt: new Date() },
+		});
+		const runId = await fullRun();
+		await t.prisma.scoreSnapshotTable.deleteMany({ where: { scoreRunId: runId } });
+		await t.prisma.projectTable.update({ where: { projectKey: "a-1" }, data: { deletedAt: new Date() } });
+		await snapshotRun(t.prisma, runId);
+
+		const sums = async (keys: string[]) => {
+			const rows = await t.prisma.projectScoreByFieldTable.groupBy({ by: ["recordTable"], where: { projectKey: { in: keys } }, _sum: { pointsAwarded: true } });
+			return new Map(rows.map((r) => [r.recordTable, r._sum.pointsAwarded ?? 0]));
+		};
+		const expected = await sums(["a-2", "a-3"]);
+		const row = await t.prisma.scoreSnapshotTable.findUniqueOrThrow({ where: { scoreRunId_entityTable_entityKey: { scoreRunId: runId, entityTable: "org", entityKey: "o-1" } } });
+		const lines = row.breakdown as BreakdownLine[];
+		expect([...expected.values()].some((v) => v > 0)).toBe(true);
+		for (const l of lines) expect(l.awarded).toBe(expected.get(l.recordTable) ?? 0);
+		expectFieldsAddUp(lines);
+	});
+
 	it("limits its own statements inside its transaction and leaves the session's limit alone", async () => {
 		await seed();
 		await fullRun();
