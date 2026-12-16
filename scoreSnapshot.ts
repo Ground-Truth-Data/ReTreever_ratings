@@ -43,6 +43,11 @@ const PROJECT_LINES = `
 // the row stored. An unfolded row is its own project's lines. Inside a line the
 // same largest-remainder rule shares the line's whole points among its fields,
 // by their summed points, so the fields add up to the line and never move it.
+// A row standing for one project (n = 1) shares out nothing: its lines are the
+// project's own, so they are summed straight from `pf`, the by-field table
+// grouped once. Only a row standing for several projects goes through the
+// share windows; joining the raw by-field rows per org-project pair was the
+// 14.7M-row step that spilled to disk.
 const ORG_LINES = `
 	WITH comp AS (SELECT * FROM unnest($4::text[], $5::text[]) AS c(key, root)),
 	members AS (
@@ -64,10 +69,23 @@ const ORG_LINES = `
 		WHERE i."scoreProject" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM comp k WHERE k.key = i."projectKey")
 	),
 	sizes AS (SELECT "organizationKey", "projectKey", COUNT(*)::int AS n FROM members GROUP BY 1, 2),
+	pf AS (
+		SELECT "projectKey", "recordTable", "fieldName", SUM("pointsAwarded")::int AS s, SUM("pointsAvailable")::int AS v
+		FROM "ProjectScoreByFieldTable" GROUP BY 1, 2, 3
+	),
+	solox AS (
+		SELECT z."organizationKey", f."recordTable", f."fieldName", SUM(f.s)::int AS s, SUM(f.v)::int AS v
+		FROM sizes z
+		JOIN pf f ON f."projectKey" = z."projectKey"
+		WHERE z.n = 1
+		GROUP BY 1, 2, 3
+	),
 	fsums AS (
-		SELECT m."organizationKey", m."projectKey", b."recordTable", b."fieldName", SUM(b."pointsAwarded")::int AS s, SUM(b."pointsAvailable")::int AS v
+		SELECT m."organizationKey", m."projectKey", f."recordTable", f."fieldName", SUM(f.s)::int AS s, SUM(f.v)::int AS v
 		FROM members m
-		JOIN "ProjectScoreByFieldTable" b ON b."projectKey" = m.member
+		JOIN sizes z USING ("organizationKey", "projectKey")
+		JOIN pf f ON f."projectKey" = m.member
+		WHERE z.n > 1
 		GROUP BY 1, 2, 3, 4
 	),
 	sums AS (
@@ -95,13 +113,21 @@ const ORG_LINES = `
 		WINDOW t AS (PARTITION BY f."organizationKey", f."projectKey", f."recordTable")
 	),
 	lines AS (
-		SELECT "organizationKey", "recordTable", SUM(s_share)::int AS awarded, SUM(v_share)::int AS available
-		FROM shares GROUP BY 1, 2
+		SELECT "organizationKey", "recordTable", SUM(s)::int AS awarded, SUM(v)::int AS available
+		FROM (
+			SELECT "organizationKey", "recordTable", s_share AS s, v_share AS v FROM shares
+			UNION ALL
+			SELECT "organizationKey", "recordTable", s, v FROM solox
+		) u GROUP BY 1, 2
 	)
 	SELECT x."organizationKey" AS key, x."recordTable", x."fieldName", x.awarded, x.available, l.awarded AS "lineAwarded", l.available AS "lineAvailable"
 	FROM (
-		SELECT "organizationKey", "recordTable", "fieldName", SUM(s_field)::int AS awarded, SUM(v_field)::int AS available
-		FROM fshares GROUP BY 1, 2, 3
+		SELECT "organizationKey", "recordTable", "fieldName", SUM(s)::int AS awarded, SUM(v)::int AS available
+		FROM (
+			SELECT "organizationKey", "recordTable", "fieldName", s_field AS s, v_field AS v FROM fshares
+			UNION ALL
+			SELECT "organizationKey", "recordTable", "fieldName", s, v FROM solox
+		) u GROUP BY 1, 2, 3
 	) x
 	JOIN lines l USING ("organizationKey", "recordTable")`;
 
