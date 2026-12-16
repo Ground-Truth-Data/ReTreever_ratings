@@ -43,8 +43,8 @@ const PROJECT_LINES = `
 // the row stored. An unfolded row is its own project's lines. Inside a line the
 // same largest-remainder rule shares the line's whole points among its fields,
 // by their summed points, so the fields add up to the line and never move it.
-// A row standing for one project (n = 1) shares out nothing: its lines are the
-// project's own, so they are summed straight from `pf`, the by-field table
+// A row standing for one project (n = 1) shares out nothing: its lines are that
+// member's own (`sole`: a fold cut down to one member may not be the row's project), so they are summed straight from `pf`, the by-field table
 // grouped once. Only a row standing for several projects goes through the
 // share windows; joining the raw by-field rows per org-project pair was the
 // 14.7M-row step that spilled to disk.
@@ -68,7 +68,7 @@ const ORG_LINES = `
 		FROM "OrgScoreInputTable" i
 		WHERE i."scoreProject" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM comp k WHERE k.key = i."projectKey")
 	),
-	sizes AS (SELECT "organizationKey", "projectKey", COUNT(*)::int AS n FROM members GROUP BY 1, 2),
+	sizes AS (SELECT "organizationKey", "projectKey", COUNT(*)::int AS n, MIN(member) AS sole FROM members GROUP BY 1, 2),
 	pf AS (
 		SELECT "projectKey", "recordTable", "fieldName", SUM("pointsAwarded")::int AS s, SUM("pointsAvailable")::int AS v
 		FROM "ProjectScoreByFieldTable" GROUP BY 1, 2, 3
@@ -76,7 +76,7 @@ const ORG_LINES = `
 	solox AS (
 		SELECT z."organizationKey", f."recordTable", f."fieldName", SUM(f.s)::int AS s, SUM(f.v)::int AS v
 		FROM sizes z
-		JOIN pf f ON f."projectKey" = z."projectKey"
+		JOIN pf f ON f."projectKey" = z.sole
 		WHERE z.n = 1
 		GROUP BY 1, 2, 3
 	),
