@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEMO_NAME_LIKE, PUBLIC_ORG_KEY } from "$parent/src/lib/core/servedOrgs";
 import { disclosure, NO_SCORE, orgWhere, PLANTING_OWNER_ROLES, propagateDirtyToParents, rankOrgs, scoreOneOrg, weightedMean } from "./orgScore";
-import { countedClaim } from "./countedClaim";
 
 type Row = Record<string, unknown>;
 type Where = Record<string, unknown>;
@@ -98,55 +97,28 @@ describe("weightedMean", () => {
 });
 
 describe("disclosure", () => {
-	const claim = (claimKey: string, claimQty: number | null) => ({ claimKey, claimQty });
+	const counted = (key: string, trees: number) => ({ trees, claims: [{ claimKey: key, claimQty: trees, claimCategory: "trees", claimScope: null }] });
 
-	it("no counted claim: the unreviewed cohort, no ratio", () => {
+	it("no counted figure: the unreviewed cohort, no ratio", () => {
 		expect(disclosure(500, null)).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
 	});
 
-	it("a claim with no tree count states nothing to divide by", () => {
-		expect(disclosure(500, claim("h", null))).toMatchObject({ cohort: "unreviewed", ratio: null });
+	it("planted over claimed, capped at 1", () => {
+		expect(disclosure(750, counted("a", 1000))).toEqual({ cohort: "reviewed", ratio: 0.75, sumClaimed: 1000, claimKeys: ["a"] });
+		expect(disclosure(1_000_000, counted("a", 10_000)).ratio).toBe(1);
 	});
 
-	it("planted over claimed, capped at 1", () => {
-		expect(disclosure(750, claim("a", 1000))).toEqual({ cohort: "reviewed", ratio: 0.75, sumClaimed: 1000, claimKeys: ["a"] });
-		expect(disclosure(1_000_000, claim("a", 10_000)).ratio).toBe(1);
+	it("years added up divide by their sum and name every year's claim", () => {
+		const years = { trees: 250, claims: [counted("y22", 100).claims[0], counted("y24", 150).claims[0]] };
+		expect(disclosure(125, years)).toEqual({ cohort: "reviewed", ratio: 0.5, sumClaimed: 250, claimKeys: ["y22", "y24"] });
 	});
 
 	it("an org that owns no plantings has no ratio, its claim counted for nothing", () => {
-		expect(disclosure(null, claim("a", 600))).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
+		expect(disclosure(null, counted("a", 600))).toEqual({ cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] });
 	});
 
 	it("a claim of 0 trees hides nothing", () => {
-		expect(disclosure(0, claim("a", 0))).toMatchObject({ cohort: "reviewed", ratio: 1, sumClaimed: 0 });
-	});
-});
-
-describe("countedClaim", () => {
-	const c = (claimKey: string, claimQty: number | null, claimScope: string | null, claimCategory: string | null = "trees") => ({ claimKey, claimQty, claimCategory, claimScope });
-
-	it("counts the whole-organisation total, not yearly figures or a later country figure", () => {
-		const claims = [c("total", 1_000, "total to date"), c("y23", 400, "in 2023"), c("y24", 5_000, "in 2024"), c("kenya", 3_000, "Kenya, total to date"), c("prog", 9_000, "Acción Andina, in 2024-2025")];
-		expect(countedClaim(claims)?.claimKey).toBe("total");
-	});
-
-	it("never adds a restoration claim to a trees claim, nor counts it", () => {
-		expect(countedClaim([c("trees", 1_000, "total to date"), c("land", 50_000, "total to date", "restoration")])).toMatchObject({ claimKey: "trees", claimQty: 1_000 });
-		expect(countedClaim([c("land", 50_000, "total to date", "restoration")])).toBeNull();
-	});
-
-	it("counts none when no claim covers the whole organisation", () => {
-		expect(countedClaim([c("y", 400, "in 2023"), c("k", 3_000, "Kenya, total since 2017")])).toBeNull();
-		expect(countedClaim([])).toBeNull();
-	});
-
-	it("reads a claim added by hand, with no scope or category, as a whole-organisation tree claim", () => {
-		expect(countedClaim([c("hand", 700, null, null), c("total", 600, "total since 2017")])?.claimKey).toBe("hand");
-	});
-
-	it("takes the biggest across the subtree, never their sum, a tie to the lower key", () => {
-		expect(countedClaim([c("parent", 1_000, "total to date"), c("child", 1_300, "total to date")])).toMatchObject({ claimKey: "child", claimQty: 1_300 });
-		expect(countedClaim([c("b", 5, null), c("a", 5, null)])?.claimKey).toBe("a");
+		expect(disclosure(0, counted("a", 0))).toMatchObject({ cohort: "reviewed", ratio: 1, sumClaimed: 0 });
 	});
 });
 
@@ -417,11 +389,11 @@ describe("scoreOneOrg", () => {
 		expect(updates[0].data).toMatchObject({ scoreRatioDisclosure: 1, scoreOrgFinal: 0.375, scoreSumUndisclosed: -740 });
 	});
 
-	it("counts the whole-organisation total, not a yearly or place figure dated later, and none when only those exist", async () => {
+	it("counts the bigger of the total and the years added up, never a place figure, and none when only places exist", async () => {
 		const f = fixture();
 		f.claims = [
 			{ claimKey: "total", organizationKey: "A", claimQty: 600, claimScope: "total to date", validated: true, deletedAt: null },
-			{ claimKey: "year", organizationKey: "A", claimQty: 5000, claimScope: "in 2025", validated: true, deletedAt: null },
+			{ claimKey: "year", organizationKey: "A", claimQty: 500, claimScope: "in 2025", validated: true, deletedAt: null },
 			{ claimKey: "place", organizationKey: "B", claimQty: 9000, claimScope: "Kenya, total to date", validated: true, deletedAt: null },
 		] as typeof f.claims;
 		const first = stubDb(f);
@@ -429,7 +401,17 @@ describe("scoreOneOrg", () => {
 		expect(first.updates[0].data).toMatchObject({ scoreSumClaimed: 600, scoreCohort: "reviewed" });
 		expect(first.claimInputs.created).toEqual([[{ scoreRunId: "run-1", organizationKey: "P", claimKey: "total" }]]);
 
-		f.claims = f.claims.slice(1);
+		f.claims = [
+			{ claimKey: "y22", organizationKey: "A", claimQty: 400, claimScope: "in 2022", validated: true, deletedAt: null },
+			{ claimKey: "y24", organizationKey: "A", claimQty: 500, claimScope: "in 2024", validated: true, deletedAt: null },
+			f.claims[2],
+		] as typeof f.claims;
+		const years = stubDb(f);
+		await scoreOneOrg(years.db, "P", "run-1");
+		expect(years.updates[0].data).toMatchObject({ scoreSumClaimed: 900, scoreCohort: "reviewed" });
+		expect(years.claimInputs.created).toEqual([[{ scoreRunId: "run-1", organizationKey: "P", claimKey: "y22" }, { scoreRunId: "run-1", organizationKey: "P", claimKey: "y24" }]]);
+
+		f.claims = f.claims.slice(2);
 		const second = stubDb(f);
 		await scoreOneOrg(second.db, "P", "run-1");
 		expect(second.updates[0].data).toMatchObject({ scoreSumClaimed: null, scoreRatioDisclosure: null, scoreCohort: "unreviewed" });

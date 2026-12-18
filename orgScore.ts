@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from "$parent/prisma/generated/prisma-postgres/client.js";
 import { DEMO_NAME_LIKE } from "$parent/src/lib/core/servedOrgs.js";
-import { type ClaimFacts, countedClaim } from "./countedClaim.js";
+import { type ClaimFacts, type Counted, countedFigure } from "./countedClaim.js";
 import { clustersOf, type FoldPair, foldPairs } from "./projectClusters.js";
 import config from "./scoreConfig.json" with { type: "json" };
 import { MAX_DEPTH, orgSubtree } from "./subtree.js";
@@ -169,7 +169,7 @@ export function weightedMean(projects: Pick<LinkedProject, "scoreProject" | "sco
 	return weight > 0 ? sum / weight : null;
 }
 
-/** The claim an org's score counts. */
+/** A claim as project scoring reads it. */
 export type CurrentClaim = Pick<ClaimFacts, "claimKey" | "claimQty">;
 
 export type Disclosure = {
@@ -180,20 +180,19 @@ export type Disclosure = {
 };
 
 /**
- * Planted over claimed, capped at 1, where claimed is the one counted claim's
- * tree count. With none, the org has no reviewed claim: no ratio, and its
+ * Planted over claimed, capped at 1, where claimed is the counted figure (a stated total, or the years added
+ * up). With none, the org has no reviewed claim: no ratio, and its
  * own cohort. A count of 0 claims no trees, so everything planted is
  * disclosed. `planted` null is an org that owns no plantings: its claim
  * has nothing of its own to be measured against, so no ratio either.
  */
-export function disclosure(planted: number | null, claim: CurrentClaim | null): Disclosure {
-	if (planted === null || claim === null || claim.claimQty === null) return { cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] };
-	const sumClaimed = Number(claim.claimQty);
+export function disclosure(planted: number | null, counted: Pick<Counted, "trees" | "claims"> | null): Disclosure {
+	if (planted === null || counted === null) return { cohort: "unreviewed", ratio: null, sumClaimed: null, claimKeys: [] };
 	return {
 		cohort: "reviewed",
-		ratio: sumClaimed > 0 ? Math.min(1, planted / sumClaimed) : 1,
-		sumClaimed,
-		claimKeys: [claim.claimKey],
+		ratio: counted.trees > 0 ? Math.min(1, planted / counted.trees) : 1,
+		sumClaimed: counted.trees,
+		claimKeys: counted.claims.map((c) => c.claimKey),
 	};
 }
 
@@ -219,15 +218,15 @@ export function claimsOnFile(db: Pick<PrismaClient, "$queryRaw">, orgKeys: strin
 	`;
 }
 
-/** The one claim the subtree's score counts (`countedClaim`); the scorer and the rating page both read it here. */
-export async function claimCounted(db: Pick<PrismaClient, "$queryRaw">, orgKeys: string[]): Promise<ClaimFacts | null> {
-	return countedClaim(await claimsOnFile(db, orgKeys));
+/** The figure the subtree's score counts (`countedFigure`); the scorer, the rating page and the trace all read it here. */
+export async function claimCounted(db: Pick<PrismaClient, "$queryRaw">, orgKeys: string[]): Promise<Counted | null> {
+	return countedFigure(await claimsOnFile(db, orgKeys));
 }
 
 /**
  * The subtree's current claims, one per organisation and category: the latest by `claimDt` (a claim with none
  * dates from its `createdAt`) on a source validated against its latest capture. Projects score these
- * claims as records; the score's own claim is `claimCounted`.
+ * claims as records; the score's own figure is `claimCounted`.
  */
 export function currentClaims(db: Pick<PrismaClient, "$queryRaw">, orgKeys: string[]): Promise<CurrentClaim[]> {
 	return db.$queryRaw<CurrentClaim[]>`
