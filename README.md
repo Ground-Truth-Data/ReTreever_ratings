@@ -172,18 +172,24 @@ run, so no number survives that the site no longer stands behind.
 2. **The weighted mean.** The mean of those projects' scores, each weighted by
    its points offered, so a project with many records outweighs one with few.
 3. **The disclosure ratio**, for the reviewed cohort only: trees documented in
-   plantings over trees claimed, **capped at 1**. One claim is counted: the
-   biggest tree count among the current claims, anywhere in the organization's
-   subtree, that speak for the organization as a whole. A claim is current
+   plantings over trees claimed, **capped at 1**. Trees claimed is one
+   figure: the bigger of the organization's largest stated running total and
+   its yearly claims added up, a tie going to the running total. Claims are
+   read across the organization's subtree. A claim is current
    when no later claim replaces or ends it, and counts only when its source is
    validated against the source's latest capture; an unvalidated claim counts
    for nothing, and the claim it replaced does not count in its place. A claim
    speaks for the whole organization when it names no scope, or its scope is
    exactly a running total ("total to date", "total since 2017"). A claim
-   naming a place, programme or partnership, or a single year or span, stays
-   on file and is never counted. Nothing is added together: not claims, not
-   organizations of the subtree. A claim of 0 trees claims nothing, so the
-   ratio is 1.
+   whose scope is exactly one year or span of years ("in 2023", "in
+   2019-2023"), with no place, programme or partner named, is a yearly claim.
+   Yearly claims are added one figure per period: of two claims for the same
+   year the bigger counts, and where periods overlap the claim with more
+   trees stays. A figure built this way is published as "at least", with each
+   year's own source, because no source states the sum. A claim naming a
+   place, programme or partnership stays on file and is never counted. Running
+   totals are never added to each other or across organizations of the
+   subtree. A claim of 0 trees claims nothing, so the ratio is 1.
 4. **The score** is the weighted mean times the ratio. An organization in the
    "claims not yet reviewed" cohort has no ratio, so its score is the weighted
    mean alone.
